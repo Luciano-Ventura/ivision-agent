@@ -1,0 +1,32 @@
+{
+  "AgentVersion": "1.0.0",
+
+  "ApiBaseUrl": "https://SEU-DOMINIO/api/v1",
+  "TowerApiKey": "COLE_A_API_KEY",
+
+  "ExpectedCameraCount": 3,
+
+  "TelegramBotToken": "",
+  "TelegramChatId": "",
+
+  "DailyReportHour": "18:00",
+  "DailyReportEndpoint": "/torre/relatorio",
+
+  "Thresholds": {
+    "CpuHighPercent": 90,
+    "RamHighPercent": 90,
+    "TemperatureHighCelsius": 85,
+    "DiskLowGb": 10
+  },
+
+  "Recovery": {
+    "MaxAttempts": 3,
+    "CooldownMinutes": 60
+  },
+
+  "Update": {
+    "Enabled": false,
+    "CheckEveryHours": 6,
+    "VersionUrl": ""
+  }
+}
