@@ -331,7 +331,20 @@ function Invoke-AgentApi {
             New-Item -ItemType Directory -Path $OutboxFolder -Force | Out-Null
         }
 
-        $file = Join-Path $OutboxFolder "$Prefix-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').json"
+        if ($Prefix -eq "relatorio") {
+            $reportDate = if ($Payload.data) {
+                $Payload.data
+            }
+            else {
+                Get-Date -Format "yyyy-MM-dd"
+            }
+
+            $file = Join-Path $OutboxFolder "relatorio-$reportDate.json"
+        }
+        else {
+            $file = Join-Path $OutboxFolder "$Prefix-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').json"
+        }
+
         Write-Utf8Set -Path $file -Content $json
         return $false
     }
@@ -348,9 +361,51 @@ function Retry-Outbox {
         return
     }
 
-    $files = Get-ChildItem $Folder -Filter "$Prefix-*.json" -ErrorAction SilentlyContinue |
-        Sort-Object CreationTime |
-        Select-Object -First 5
+    $files = @(Get-ChildItem $Folder -Filter "$Prefix-*.json" -ErrorAction SilentlyContinue)
+
+    if ($files.Count -eq 0) {
+        return
+    }
+
+    # Para relatórios, evita duplicidade: envia apenas o arquivo mais recente por data do relatório.
+    # Arquivos antigos duplicados do mesmo dia são removidos para não gerar dois registros no banco.
+    if ($Prefix -eq "relatorio") {
+        $selectedFiles = @()
+        $groups = @{}
+
+        foreach ($file in $files) {
+            try {
+                $json = Get-Content $file.FullName -Encoding UTF8 -Raw
+                $payload = $json | ConvertFrom-Json
+                $reportDate = if ($payload.data) { [string]$payload.data } else { $file.BaseName }
+
+                if (-not $groups.ContainsKey($reportDate)) {
+                    $groups[$reportDate] = @()
+                }
+
+                $groups[$reportDate] += $file
+            }
+            catch {
+                Write-Log -Path $ApiLog -Message "Erro ao ler outbox $($file.Name): $($_.Exception.Message)"
+            }
+        }
+
+        foreach ($key in $groups.Keys) {
+            $latest = @($groups[$key] | Sort-Object LastWriteTime -Descending | Select-Object -First 1)[0]
+            $selectedFiles += $latest
+
+            $duplicates = @($groups[$key] | Where-Object { $_.FullName -ne $latest.FullName })
+            foreach ($dup in $duplicates) {
+                Remove-Item $dup.FullName -Force -ErrorAction SilentlyContinue
+                Write-Log -Path $ApiLog -Message "Outbox duplicado removido: $($dup.Name)"
+            }
+        }
+
+        $files = @($selectedFiles | Sort-Object CreationTime | Select-Object -First 5)
+    }
+    else {
+        $files = @($files | Sort-Object CreationTime | Select-Object -First 5)
+    }
 
     foreach ($file in $files) {
         try {
