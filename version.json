@@ -1,6 +1,6 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "zipUrl": "https://raw.githubusercontent.com/Luciano-Ventura/ivision-agent/main/release/ivision-agent.zip",
   "sha256": "",
-  "notes": "Primeira versão do updater."
+  "notes": "Correções Daily, Cooldown, Retry e Status de Câmera"
 }
