@@ -107,9 +107,19 @@ else {
     (Get-Date).ToString("HH:mm")
 }
 
+$tempoLigadoHoras = if ($first -and $last) {
+    [math]::Round((([datetime]$last.timestamp) - ([datetime]$first.timestamp)).TotalHours, 2)
+}
+else {
+    $null
+}
+
 $cameraErrors = @(
     $events |
-    Where-Object { $_.tipo -eq "erro_camera" }
+    Where-Object {
+        $_.tipo -eq "erro_camera" -or
+        $_.tipo -eq "camera_qtd_abaixo_esperado"
+    }
 )
 
 $resets = @(
@@ -125,9 +135,24 @@ $reboots = @(
     Where-Object { $_.tipo -eq "reinicializacao" }
 )
 
+$tempHigh = @(
+    $events |
+    Where-Object { $_.tipo -eq "temperatura_alta" }
+)
+
+$cpuHigh = @(
+    $events |
+    Where-Object { $_.tipo -eq "cpu_alta" }
+)
+
+$ramHigh = @(
+    $events |
+    Where-Object { $_.tipo -eq "memoria_alta" }
+)
+
 $statusFinal = "online"
 
-if ($cameraErrors.Count -gt 0) {
+if ($cameraErrors.Count -gt 0 -or $tempHigh.Count -gt 0) {
     $statusFinal = "com_problemas"
 }
 
@@ -141,11 +166,25 @@ if ($last -and $last.cameras) {
     $lastCameras = @($last.cameras)
 }
 
-$cameraStatus = if ($last) {
+$cameraStatusLast = if ($last) {
     $last.camera_status
 }
 else {
     "UNKNOWN"
+}
+
+$cameraStatusFinal = "OK"
+
+if ($cameraErrors.Count -gt 0 -or $resets.Count -gt 0) {
+    $cameraStatusFinal = "WARNING"
+}
+
+if ($last -and $last.camera_status -ne "OK") {
+    $cameraStatusFinal = "ERROR"
+}
+
+if ($metrics.Count -eq 0) {
+    $cameraStatusFinal = "UNKNOWN"
 }
 
 $eventosPayload = @()
@@ -170,16 +209,26 @@ $eventosPayload += @(
     }
 )
 
-# EVENTO INFORMATIVO PADRÃO
+# EVENTO INFORMATIVO PADRÃO DE CÂMERA
+# Não duplica hardware. Serve apenas para timeline/status da câmera.
 $eventosPayload += [ordered]@{
     tipo = "status_camera"
     hora = $ultimaAtividade
-    descricao = "Status câmera: $cameraStatus"
+    descricao = "Status câmera: $cameraStatusFinal | Último status lido: $cameraStatusLast | Câmeras detectadas: $($lastCameras -join ', ') | Resets: $($resets.Count) | Erros: $($cameraErrors.Count)"
     severidade = "info"
+}
+
+$agentVersion = if ($config.AgentVersion) {
+    [string]$config.AgentVersion
+}
+else {
+    "0.0.0"
 }
 
 $payload = [ordered]@{
     anydesk = $AnyDeskId
+    hostname = $env:COMPUTERNAME
+    agent_version = $agentVersion
     data = $Date
     status_final = $statusFinal
 
@@ -199,7 +248,12 @@ $payload = [ordered]@{
         temperatura_cpu_avg = Avg-Field -Items $metrics -Field "temperatura_cpu"
         temperatura_cpu_max = Max-Field -Items $metrics -Field "temperatura_cpu"
         disco_livre_gb = if ($last) { [double]$last.disco_livre_gb } else { $null }
-        uptime_horas = if ($last) { [double]$last.uptime_horas } else { $null }
+
+        # Tempo real de funcionamento da torre no dia.
+        tempo_ligado_horas = $tempoLigadoHoras
+
+        # Uptime do Windows desde o último boot. Não usar como tempo ligado do dia.
+        uptime_windows_horas = if ($last) { [double]$last.uptime_horas } else { $null }
     }
 
     eventos = $eventosPayload
@@ -207,11 +261,12 @@ $payload = [ordered]@{
 
 if ($lastCameras.Count -gt 0 -or $resets.Count -gt 0 -or $cameraErrors.Count -gt 0) {
     $payload["camera"] = [ordered]@{
-        status_final = $cameraStatus
+        status_final = $cameraStatusFinal
+        ultimo_status_lido = $cameraStatusLast
         cameras_detectadas = $lastCameras
         resets = $resets.Count
         erros = $cameraErrors.Count
-        falhas_reset = @($events | Where-Object { $_.descricao -match "Falha ao resetar" }).Count
+        falhas_reset = @($events | Where-Object { $_.descricao -match "Falha ao resetar" -or $_.descricao -match "não recuperou" }).Count
     }
 }
 
@@ -236,13 +291,42 @@ else {
     "/torre/relatorio"
 }
 
-Retry-Outbox `
-    -Folder $ReportOutbox `
-    -Endpoint $endpoint `
-    -Prefix "relatorio"
-
+# IMPORTANTE:
+# O daily-report envia apenas o relatório atual.
+# O reenvio de pendentes fica exclusivo do retry-reports.ps1 para evitar duplicidade.
 Invoke-AgentApi `
     -Endpoint $endpoint `
     -Payload $payload `
     -OutboxFolder $ReportOutbox `
     -Prefix "relatorio" | Out-Null
+
+$telegramSummary = @"
+✅ Daily Report iVISION enviado
+
+Torre: $AnyDeskId
+Hostname: $env:COMPUTERNAME
+Data: $Date
+Versão agente: $agentVersion
+Status final: $statusFinal
+
+Primeira atividade: $primeiraAtividade
+Última atividade: $ultimaAtividade
+Tempo ligado no dia: $tempoLigadoHoras h
+
+CPU média: $($payload.hardware.cpu_uso_pct_avg)%
+CPU máxima: $($payload.hardware.cpu_uso_pct_max)%
+
+RAM média: $($payload.hardware.memoria_uso_pct_avg)%
+RAM máxima: $($payload.hardware.memoria_uso_pct_max)%
+
+Temperatura média: $($payload.hardware.temperatura_cpu_avg)°C
+Temperatura máxima: $($payload.hardware.temperatura_cpu_max)°C
+
+Câmera: $cameraStatusFinal
+Câmeras detectadas:
+$($lastCameras -join "`n")
+
+Eventos: $($payload.resumo.total_eventos)
+"@
+
+Send-TelegramAlert $telegramSummary

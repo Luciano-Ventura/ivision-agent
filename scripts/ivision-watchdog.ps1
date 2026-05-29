@@ -247,15 +247,11 @@ elseif ($cooldownActive) {
 
     $checkTitle = "CHECK EM COOLDOWN"
 
-    Add-Event `
-        -Tipo "recovery_cooldown_ativo" `
-        -Descricao "Cooldown ativo até $($cooldownUntil.ToString("HH:mm")). Recovery USB temporariamente pausado." `
-        -Severidade "media"
-
+    # Durante o cooldown não cria evento e não envia Telegram para evitar flood.
+    # O início do cooldown já fica registrado no events-YYYY-MM-DD.jsonl.
     Write-OperationalLog `
         "WARNING" `
         "Cooldown ativo até $($cooldownUntil.ToString("HH:mm")). Nenhuma tentativa de recovery executada."
-
 }
 
 try {
